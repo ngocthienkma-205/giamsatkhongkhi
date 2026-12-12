@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Giám sát chất lượng không khí</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  :root { --blue:#1d4ed8; --red:#ff6b6b; }
+  * { box-sizing:border-box; }
+  body {
+    margin:0; min-height:100vh; padding:16px; color:#fff;
+    font-family:system-ui,"Segoe UI",Roboto,sans-serif;
+    background:#1e3a5f url("bg.jpg") center/cover no-repeat fixed;
+  }
+  body::before { content:""; position:fixed; inset:0; background:rgba(0,0,0,.35); z-index:-1; }
+  .wrap { max-width:1150px; margin:0 auto; }
+
+  /* Khối kính mờ dùng chung */
+  .topbar, .card, .chart-box {
+    background:rgba(0,0,0,.5);
+    backdrop-filter:blur(2px); -webkit-backdrop-filter:blur(2px);
+  }
+
+  /* Thanh tiêu đề */
+  .topbar {
+    display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;
+    padding:12px 20px; border-radius:16px;
+  }
+  .topbar h1 { margin:0; font-size:1.2rem; }
+  .right { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  .chip { background:rgba(255,255,255,.22); padding:5px 14px; border-radius:99px; font-size:.9rem; font-weight:600; white-space:nowrap; }
+  .chip.time { background:#fff; color:var(--blue); font-variant-numeric:tabular-nums; }
+  .chip.st { background:#b91c1c; font-weight:500; font-size:.8rem; }
+  .chip.st.on { background:#15803d; }
+
+  /* Chọn trạm */
+  .stations { display:flex; justify-content:center; gap:10px; margin-top:14px; }
+  .stations button { border:0; padding:10px 28px; border-radius:99px; background:rgba(255,255,255,.28);
+    color:#fff; font-weight:700; font-size:1rem; cursor:pointer; transition:.2s; }
+  .stations button.on { background:#fff; color:var(--blue); box-shadow:0 3px 10px rgba(0,0,0,.3); }
+
+  /* Nút cập nhật */
+  .refresh { display:flex; justify-content:center; align-items:center; gap:12px;
+    margin-top:12px; font-size:.85rem; flex-wrap:wrap; }
+  .refresh button { border:0; padding:8px 20px; border-radius:99px; background:#fff;
+    color:var(--blue); font-weight:700; cursor:pointer; }
+  .refresh button:disabled { opacity:.6; cursor:wait; }
+
+  /* Thẻ chỉ số + thẻ mặt trời */
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:14px; margin-top:16px; }
+  .card { border-radius:18px; padding:18px 12px; text-align:center; border:3px solid transparent; transition:.3s; }
+  .card .ic svg { width:34px; height:34px; stroke:#fff; fill:none; stroke-width:1.8;
+    stroke-linecap:round; stroke-linejoin:round; }
+  .card .nm { font-weight:700; margin:8px 0 4px; }
+  .card .vl { font-size:1.5rem; font-weight:800; font-variant-numeric:tabular-nums; }
+  .card.warn { border-color:var(--red); }
+  .card.warn .vl { color:#ff8a8a; }
+  .card.stale { border-color:transparent !important; }
+  .card.stale .vl { color:#9aa7b8 !important; }
+  .card.stale .ic { opacity:.5; }
+
+  /* Biểu đồ */
+  .chart-box { border-radius:18px; padding:16px 18px 14px; margin-top:16px; }
+  .chart-box h2 { margin:0; font-size:1.1rem; text-align:center; }
+  .chart-wrap { position:relative; height:390px; margin-top:10px; }
+  .note { font-size:.78rem; color:rgba(255,255,255,.8); margin-top:6px; text-align:center; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="topbar">
+    <h1>🌿 Giám sát chất lượng không khí</h1>
+    <div class="right">
+      <span class="chip" id="date">--</span>
+      <span class="chip time" id="clock">--:--:--</span>
+      <span class="chip st" id="status">Firebase: đang tải…</span>
+      <span class="chip st" id="esp">ESP32: đang chờ…</span>
+    </div>
+  </div>
+
+  <div class="stations">
+    <button id="stIn" class="on">🏠 Trong nhà</button>
+    <button id="stOut">🌤️ Ngoài trời</button>
+  </div>
+
+  <div class="refresh">
+    <button id="btnNow">⟳ Cập nhật ngay</button>
+    <span id="lastUpd">Chưa có dữ liệu</span>
+  </div>
+
+  <section class="cards" id="cards"></section>
+
+  <section class="chart-box">
+    <h2>Biểu đồ cột theo dõi chất lượng không khí trong tuần</h2>
+    <div class="chart-wrap"><canvas id="chart"></canvas></div>
+    <div class="note" id="note">Đang tải…</div>
+  </section>
+
+</div>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+import { getDatabase, ref, get, query, orderByKey, startAt }
+  from "https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js";
+
+const app = initializeApp({
+  apiKey: "AIzaSyDqXOSk3WGJNX-3qAe6Y9Kc3PtWZadS44c",
+  authDomain: "test-5e293.firebaseapp.com",
+  databaseURL: "https://test-5e293-default-rtdb.firebaseio.com",
+  projectId: "test-5e293",
+  storageBucket: "test-5e293.firebasestorage.app",
+  messagingSenderId: "519505379073",
+  appId: "1:519505379073:web:a71f096da76ecb690de500"
+});
+const db = getDatabase(app);
+
+/*cấu hình chung */
+const REFRESH_MS         = 5*1000;      // web tự đọc số hiện tại mỗi 5 giây
+const HISTORY_REFRESH_MS = 30*60*1000;  // biểu đồ tuần tải lại mỗi 30 phút
+const SUN_REFRESH_MS     = 6*60*60*1000;// giờ mặt trời tải lại mỗi 6 giờ
+const ESP_TIMEOUT        = 30;          // giây. Mẫu cũ hơn mức này (tại lúc đọc) thì coi ESP32 offline
+const MIN_REAL           = 30;          // ít hơn số mẫu lịch sử này thì hiện dữ liệu giả lập
+
+// Tọa độ nơi đặt từng trạm (vĩ độ, kinh độ) để lấy giờ mặt trời mọc/lặn. SỬA cho đúng.
+const COORDS = {
+  trong_nha:  { lat:21.03, lon:105.83 },
+  ngoai_troi: { lat:21.03, lon:105.83 }
+};
+
+const SVG = p => `<svg viewBox="0 0 24 24">${p}</svg>`;
+const ICON = {
+  nhiet: SVG('<path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"/>'),
+  am:    SVG('<path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/>'),
+  co2:   SVG('<path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/>'),
+  bui:   SVG('<path d="M9.59 4.59A2 2 0 1 1 11 8H2m10.59 11.41A2 2 0 1 0 14 16H2m15.73-8.27A2.5 2.5 0 1 1 19.5 12H2"/>'),
+  sun:   SVG('<circle cx="12" cy="12" r="5"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/>'),
+  moon:  SVG('<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>')
+};
+
+// thresh chỉ dùng để viền đỏ thẻ khi vượt mức (không còn hiện chữ "Ngưỡng")
+const M = {
+  nhiet_do: { name:"Nhiệt độ",      icon:ICON.nhiet, unit:"°C",    dec:1, thresh:33,   color:"#e8554e" },
+  do_am:    { name:"Độ ẩm",         icon:ICON.am,    unit:"%",     dec:0, thresh:80,   color:"#6b86e0" },
+  co2:      { name:"eCO₂",          icon:ICON.co2,   unit:"ppm",   dec:0, thresh:1000, color:"#34b98a" },
+  bui_min:  { name:"Bụi mịn PM2.5", icon:ICON.bui,   unit:"µg/m³", dec:0, thresh:50,   color:"#f6c244" }
+};
+const KEYS = Object.keys(M);
+const cur = { nhiet_do:null, do_am:null, co2:null, bui_min:null };
+
+/*  Đồng hồ: thứ / ngày / tháng + giờ  */
+const THU = ["Chủ nhật","Thứ Hai","Thứ Ba","Thứ Tư","Thứ Năm","Thứ Sáu","Thứ Bảy"];
+const p2 = n => String(n).padStart(2,"0");
+function tick(){
+  const d = new Date();
+  document.getElementById("date").textContent = `${THU[d.getDay()]}, ${p2(d.getDate())}/${p2(d.getMonth()+1)}`;
+  document.getElementById("clock").textContent = `${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
+}
+tick(); setInterval(tick, 1000);
+
+/*  Thẻ chỉ số + thẻ bình minh/hoàng hôn  */
+const cardsEl = document.getElementById("cards");
+for (const k of KEYS){
+  const m = M[k];
+  cardsEl.insertAdjacentHTML("beforeend",
+   `<div class="card" id="c-${k}">
+      <div class="ic">${m.icon}</div>
+      <div class="nm">${m.name}</div>
+      <div class="vl"><span id="v-${k}">--</span> ${m.unit}</div>
+    </div>`);
+}
+cardsEl.insertAdjacentHTML("beforeend",
+ `<div class="card sun"><div class="ic">${ICON.sun}</div><div class="nm">Mặt trời mọc</div><div class="vl" id="sunrise">--:--</div></div>
+  <div class="card sun"><div class="ic">${ICON.moon}</div><div class="nm">Mặt trời lặn</div><div class="vl" id="sunset">--:--</div></div>`);
+
+const dataCards = () => document.querySelectorAll(".card:not(.sun)");
+
+function updateCards(){
+  for (const k of KEYS){
+    const v = cur[k], m = M[k], c = document.getElementById("c-"+k);
+    if (typeof v !== "number"){
+      document.getElementById("v-"+k).textContent = "--";
+      c.classList.remove("warn");
+      continue;
+    }
+    document.getElementById("v-"+k).textContent = v.toFixed(m.dec);
+    c.classList.toggle("warn", v > m.thresh);
+  }
+}
+function resetCards(){
+  for (const k of KEYS) cur[k] = null;
+  updateCards();
+  dataCards().forEach(c => c.classList.remove("stale"));
+  const el = document.getElementById("esp");
+  el.textContent = "ESP32: đang chờ…"; el.classList.remove("on");
+}
+
+/*  Giờ mặt trời mọc / lặn (Open-Meteo) */
+async function loadSun(){
+  const stn = station, c = COORDS[stn];
+  try {
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${c.lat}&longitude=${c.lon}&daily=sunrise,sunset&timezone=Asia%2FBangkok&forecast_days=1`;
+    const j = await (await fetch(url)).json();
+    if (stn !== station) return;                       // đã đổi trạm trong lúc tải
+    document.getElementById("sunrise").textContent = j.daily.sunrise[0].slice(11,16);
+    document.getElementById("sunset").textContent  = j.daily.sunset[0].slice(11,16);
+  } catch(e){ console.warn("Không lấy được giờ mặt trời:", e); }
+}
+
+/*  Đọc số hiện tại + trạng thái ESP32 */
+let station = "trong_nha", lastTs = 0, fetchedAt = 0;
+const stEl = document.getElementById("status");
+const btnNow = document.getElementById("btnNow"), lastUpd = document.getElementById("lastUpd");
+
+function checkEsp(){
+  const el = document.getElementById("esp");
+  if (!lastTs) return;
+  const online = (fetchedAt - lastTs) <= ESP_TIMEOUT;   // tuổi của mẫu tại LÚC ĐỌC
+  const t = new Date(lastTs*1000);
+  const hhmm = `${p2(t.getHours())}:${p2(t.getMinutes())}:${p2(t.getSeconds())} ${p2(t.getDate())}/${p2(t.getMonth()+1)}`;
+  el.textContent = online ? "● ESP32 online" : `○ ESP32 offline (đo lần cuối ${hhmm})`;
+  el.classList.toggle("on", online);
+  dataCards().forEach(c => c.classList.toggle("stale", !online));
+}
+
+// silent = true: lần tự động, không đổi trạng thái nút bấm
+async function fetchNow(silent = false){
+  const stn = station;
+  if (!silent){ btnNow.disabled = true; btnNow.textContent = "⟳ Đang tải…"; }
+  try {
+    const snap = await get(ref(db, stn + "/cam_bien"));
+    if (stn !== station) return;                 // đã đổi trạm trong lúc tải
+    stEl.textContent = "● Firebase OK"; stEl.classList.add("on");
+    const d = snap.val();
+    if (!d){
+      lastTs = 0; resetCards();
+      document.getElementById("esp").textContent = "Chưa có dữ liệu trạm này";
+      lastUpd.textContent = "Chưa có dữ liệu";
+      return;
+    }
+    for (const k of KEYS) cur[k] = (typeof d[k] === "number") ? d[k] : null;
+    lastTs = d.ts || 0;
+    fetchedAt = Math.floor(Date.now()/1000);
+    updateCards(); checkEsp();
+    const n = new Date();
+    lastUpd.textContent = `Cập nhật lúc ${p2(n.getHours())}:${p2(n.getMinutes())}:${p2(n.getSeconds())}`;
+  } catch(e){
+    console.warn("Không tải được cam_bien:", e);
+    stEl.textContent = "○ Lỗi kết nối Firebase"; stEl.classList.remove("on");
+    lastUpd.textContent = "Không tải được dữ liệu";
+  } finally {
+    if (!silent){ btnNow.disabled = false; btnNow.textContent = "⟳ Cập nhật ngay"; }
+  }
+}
+btnNow.onclick = () => fetchNow(false);
+
+/*  Biểu đồ cột 7 ngày */
+let chart = null, weekData = [], weekIsDemo = true, labelSize = 10;
+
+// Plugin: ghi số liệu trên đầu mỗi cột
+const valueLabels = {
+  id:"valueLabels",
+  afterDatasetsDraw(c){
+    const ctx = c.ctx; ctx.save();
+    ctx.fillStyle = "#fff"; ctx.textAlign = "center"; ctx.textBaseline = "bottom";
+    ctx.shadowColor = "rgba(0,0,0,.6)"; ctx.shadowBlur = 3;
+    ctx.font = `700 ${labelSize}px system-ui, sans-serif`;
+    c.data.datasets.forEach((ds,i) => {
+      c.getDatasetMeta(i).data.forEach((bar,j) => {
+        const v = ds.data[j]; if (v == null) return;
+        ctx.fillText(Number(v).toFixed(ds.dec), bar.x, bar.y - 4);
+      });
+    });
+    ctx.restore();
+  }
+};
+
+function buildChart(){
+  if (chart) chart.destroy();
+  labelSize = window.innerWidth < 700 ? 8 : 10;
+  chart = new Chart(document.getElementById("chart"), {
+    type:"bar", plugins:[valueLabels],
+    data:{
+      labels: weekData.map(r => {
+        const d = new Date(r.ts*1000);
+        return [THU[d.getDay()], `${p2(d.getDate())}/${p2(d.getMonth()+1)}`];
+      }),
+      datasets: KEYS.map(k => ({
+        label:`${M[k].name} (${M[k].unit})`,
+        dec: k === "nhiet_do" ? 1 : 0, borderRadius:4,
+        yAxisID: k === "co2" ? "yCO2" : "y", backgroundColor:M[k].color,
+        data: weekData.map(r => +r[k].toFixed(k === "nhiet_do" ? 1 : 0))
+      }))
+    },
+    options:{
+      responsive:true, maintainAspectRatio:false,
+      layout:{ padding:{ top:18 } },
+      plugins:{
+        legend:{ position:"bottom", labels:{ color:"#fff", usePointStyle:true, pointStyle:"rectRounded" } },
+        tooltip:{ callbacks:{ label:c => ` ${c.dataset.label}: ${Number(c.raw).toFixed(c.dataset.dec)}` } }
+      },
+      scales:{
+        x:{ grid:{ display:false }, ticks:{ color:"#fff", font:{ weight:"600" } } },
+        y:{ beginAtZero:true, grace:"15%", position:"left",
+            title:{ display:true, text:"Giá trị đo được", color:"#fff" },
+            ticks:{ color:"#fff" }, grid:{ color:"rgba(255,255,255,.2)" } },
+        yCO2:{ beginAtZero:true, grace:"15%", position:"right",
+            title:{ display:true, text:"eCO₂ (ppm)", color:M.co2.color },
+            ticks:{ color:M.co2.color }, grid:{ drawOnChartArea:false } }
+      }
+    }
+  });
+  document.getElementById("note").textContent = weekIsDemo
+    ? "⚠ Đang hiển thị dữ liệu GIẢ LẬP (chưa đủ lịch sử thật trên Firebase). Mỗi cột là trung bình của một ngày."
+    : "Dữ liệu thật từ ESP32, mỗi cột là trung bình của một ngày.";
+}
+
+const rnd = (a,b) => a + Math.random()*(b-a);
+function rangeStart(){ const d = new Date(); d.setHours(0,0,0,0); d.setDate(d.getDate()-6); return Math.floor(d.getTime()/1000); }
+
+function demoRows(stn){
+  const out = stn === "ngoai_troi", now = Math.floor(Date.now()/1000), rows = [];
+  for (let ts = rangeStart(); ts <= now; ts += 3*3600){
+    const h = new Date(ts*1000).getHours(), day = Math.sin((h-8)/24*2*Math.PI);
+    rows.push(out ? { ts,
+      nhiet_do: 31 + 6*day + rnd(-2,2),
+      do_am:    70 - 15*day + rnd(-6,6),
+      co2:      470 + rnd(-40,80),
+      bui_min:  70 + 35*Math.sin((h-18)/24*2*Math.PI) + rnd(-15,25) }
+    : { ts,
+      nhiet_do: 27 + 2*day + rnd(-1,1),
+      do_am:    62 - 6*day + rnd(-4,4),
+      co2:      800 + 350*Math.sin((h-6)/12*Math.PI) + rnd(-100,250),
+      bui_min:  rnd(10,45) });
+  }
+  return rows;
+}
+function dailyAvg(rows){
+  const map = new Map();
+  for (const r of rows){
+    const key = new Date(r.ts*1000).toDateString();
+    if (!map.has(key)) map.set(key, { ts:r.ts, n:0, nhiet_do:0, do_am:0, co2:0, bui_min:0 });
+    const b = map.get(key); b.n++;
+    for (const k of KEYS) b[k] += Number(r[k]) || 0;
+  }
+  return [...map.values()].sort((a,b)=>a.ts-b.ts).map(b => {
+    const o = { ts:b.ts }; for (const k of KEYS) o[k] = b[k]/b.n; return o; });
+}
+async function loadHistory(){
+  const stn = station;
+  let rows = [];
+  try {
+    const snap = await get(query(ref(db, stn + "/lich_su"), orderByKey(), startAt(String(rangeStart()))));
+    if (snap.exists()) rows = Object.values(snap.val()).filter(r => r && r.ts);
+  } catch(e){ console.warn("Không đọc được lich_su:", e); }
+  if (stn !== station) return;          // đã chuyển trạm trong lúc tải
+  weekIsDemo = rows.length < MIN_REAL;
+  if (weekIsDemo) rows = demoRows(stn);
+  weekData = dailyAvg(rows);
+  buildChart();
+}
+
+/*  Chọn trạm  */
+const stIn = document.getElementById("stIn"), stOut = document.getElementById("stOut");
+function setStation(sn){
+  if (sn === station) return;
+  station = sn;
+  stIn.classList.toggle("on", sn === "trong_nha");
+  stOut.classList.toggle("on", sn === "ngoai_troi");
+  lastTs = 0; resetCards();
+  document.getElementById("note").textContent = "Đang tải…";
+  fetchNow();
+  loadHistory();
+  loadSun();
+}
+stIn.onclick  = () => setStation("trong_nha");
+stOut.onclick = () => setStation("ngoai_troi");
+
+/*  Khởi động  */
+buildChart();
+loadHistory();
+setInterval(loadHistory, HISTORY_REFRESH_MS);
+fetchNow();
+setInterval(() => { if (!document.hidden) fetchNow(true); }, REFRESH_MS);
+loadSun();
+setInterval(loadSun, SUN_REFRESH_MS);
+</script>
+</body>
+</html>
