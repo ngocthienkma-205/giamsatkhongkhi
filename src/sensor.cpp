@@ -4,18 +4,21 @@
 #define CCS_WARMUP_MS     (5UL * 60UL * 1000UL) // làm nóng
 #define CCS_ENV_PERIOD_MS  30000UL
 #define CO2_HOLD_MS        10000UL
+#define CCS_RETRY_MS  30000UL
 
 static bool     g_ccsOk      = false;
 static bool     g_envSent    = false;
 static uint32_t g_lastEnvMs  = 0;
 static float    g_lastCo2    = NAN;
 static uint32_t g_lastCo2Ms  = 0;
+static uint32_t g_ccsInitMs = 0, g_ccsRetryMs = 0;
 
 void sensor_init() {
   setupDHT22(DHT_PIN);
 
-  g_ccsOk = setupCCS811();
-  if (!g_ccsOk) Serial.println(" ccs811 khong khoi tao duoc");
+    g_ccsOk = setupCCS811();
+  if (g_ccsOk) g_ccsInitMs = millis();
+  else Serial.println(" ccs811 khong khoi tao duoc");
 
   setupGP2Y1010(GP2Y1010_LED_PIN, GP2Y1010_VO_PIN);
 }
@@ -23,15 +26,19 @@ void sensor_init() {
 bool sensor_read(Sample &s) {
   float t, h;
   bool okDht = readDHT22(t, h);
-  if (!okDht) { delay(50); okDht = readDHT22(t, h); }   // loi thi thu lai 1 lan
   if (okDht) { s.nhiet_do = t; s.do_am = h; }
 
   uint32_t now = millis();
+  if (!g_ccsOk && now - g_ccsRetryMs >= CCS_RETRY_MS) {   // lần khởi tạo đầu thất bại thì thử lại
+    g_ccsRetryMs = now;
+    g_ccsOk = setupCCS811();
+    if (g_ccsOk) g_ccsInitMs = now;
+  }
 
   if (g_ccsOk) {
 
     if (okDht && (!g_envSent || now - g_lastEnvMs >= CCS_ENV_PERIOD_MS)) {
-     // updateCCS811Environment(t, h);
+      updateCCS811Environment(t, h);
       g_envSent = true;
       g_lastEnvMs = now;
     }
@@ -40,7 +47,7 @@ bool sensor_read(Sample &s) {
     if (readCCS811(co2)) { g_lastCo2 = co2; g_lastCo2Ms = now; }
 
     bool fresh = !isnan(g_lastCo2) && (now - g_lastCo2Ms <= CO2_HOLD_MS);
-    if (fresh && now >= CCS_WARMUP_MS) s.co2 = g_lastCo2;   // dang lam nong thi giu NAN
+    if (fresh && now - g_ccsInitMs >= CCS_WARMUP_MS) s.co2 = g_lastCo2;   // làm nóng tính từ lúc khởi tạo
   }
 
   float bui;

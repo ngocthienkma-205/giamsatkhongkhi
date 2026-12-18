@@ -16,12 +16,13 @@ static void taskSensor(void*) {
     s.nhiet_do = s.do_am = s.co2 = s.bui_min = NAN;   // mac dinh "chua co"
     s.ts = 0;
 
-    uint32_t t0 = millis();
     bool ok = sensor_read(s);
-    uint32_t dt = millis() - t0;
 
-    if (ok) {
-      s.ts = (uint32_t)time(nullptr);                 // gio luc do
+    Serial.printf("[SENSOR] T=%.1f H=%.1f CO2=%.0f PM=%.1f\n",
+                  s.nhiet_do, s.do_am, s.co2, s.bui_min);
+
+    if (ok && time(nullptr) >= 1700000000) {          // chua co gio that (NTP) thi bo mau, tranh ts sai
+      s.ts = (uint32_t)time(nullptr);
       if (xQueueSend(qSample, &s, 0) != pdTRUE) {     // queue day: bo mau cu nhat
         Sample dump;
         xQueueReceive(qSample, &dump, 0);
@@ -29,10 +30,6 @@ static void taskSensor(void*) {
         Serial.println("[SENSOR] queue day, bo mau cu nhat");
       }
     }
-
-    Serial.printf("[SENSOR] T=%.1f H=%.1f CO2=%.0f PM=%.1f\n",
-                  s.nhiet_do, s.do_am, s.co2, s.bui_min);
-
 
     vTaskDelayUntil(&last, pdMS_TO_TICKS(SAMPLE_PERIOD_MS));
   }
